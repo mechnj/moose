@@ -10,10 +10,11 @@
 #pragma once
 
 #include "ADScalarKernel.h"
+#include "ADFunctorInterface.h"
 
 class SinglePhaseFluidProperties;
 
-class ADIncompressibleMomentumSPBase : public ADScalarKernel
+class ADIncompressibleMomentumSPBase : public ADScalarKernel, public ADFunctorInterface
 {
   using Base = ADScalarKernel;
 
@@ -30,7 +31,6 @@ protected:
                                        const unsigned int j);
   virtual ADReal massFlowRate() const = 0;
   virtual ADReal pressureDrop() const = 0;
-
   /// Number of coupled temperature variables
   const size_t _n_temps;
   /// Coupled temperature variables
@@ -39,22 +39,18 @@ protected:
   const bool _is_implicit;
   /// System reference pressure
   const Moose::Functor<ADReal> & _Pref;
-  /// Number of fluid property user objects supplied
-  const unsigned int _n_fp;
+  /// Fluid properties object
+  const SinglePhaseFluidProperties & _fp;
   /// Number of geometrically/thermally unique segments
   const size_t _n_segments;
-  /// Fluid properties per segment (non-owning pointers)
-  std::vector<const SinglePhaseFluidProperties *> _fp;
-  /// Pure liquid fluid properties reference (for draining problems, not for multiphase flow)
-  const SinglePhaseFluidProperties * _fp_ref;
   /// Flow area of each segment
   std::vector<const Moose::Functor<ADReal> *> _areas;
   /// Wetted perimeter of each segment
   std::vector<const Moose::Functor<ADReal> *> _perimeters;
   /// Length of each segment
   std::vector<const Moose::Functor<ADReal> *> _lengths;
-  /// Height change inlet to outlet of each segment
-  std::vector<const Moose::Functor<ADReal> *> _dZs;
+  /// Angle with respect to the horizontal of each segment
+  std::vector<const Moose::Functor<ADReal> *> _alphas;
   /// Forms loss coefficients of each segment
   std::vector<const Moose::Functor<ADReal> *> _forms_losses;
   /// Pump pressure gains of each segment

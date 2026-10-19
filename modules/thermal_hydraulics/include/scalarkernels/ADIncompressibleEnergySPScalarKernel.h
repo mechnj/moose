@@ -14,7 +14,7 @@
 
 class SinglePhaseFluidProperties;
 
-class ADIncompressibleEnergySPScalarKernel : public ADScalarKernel
+class ADIncompressibleEnergySPScalarKernel : public ADScalarKernel, public ADFunctorInterface
 {
   using Base = ADScalarKernel;
 
@@ -25,11 +25,8 @@ public:
 protected:
   virtual ADReal computeQpResidual() override;
   virtual Real computeQpJacobian() override;
-
   /// Fluid properties object
   const SinglePhaseFluidProperties & _fp;
-  /// Pure liquid fluid properties reference (for draining problems, not for multiphase flow)
-  const SinglePhaseFluidProperties * _fp_ref;
   /// Coupled mass flow rate through the segment
   const ADVariableValue & _m;
   /// Coupled temperature of the upstream segment
@@ -48,6 +45,4 @@ protected:
   const Moose::Functor<ADReal> & _perimeter;
   /// Length of the segment
   const Moose::Functor<ADReal> & _length;
-  /// Heat transfer coefficient from functor material
-  const Moose::Functor<ADReal> & _h;
 };

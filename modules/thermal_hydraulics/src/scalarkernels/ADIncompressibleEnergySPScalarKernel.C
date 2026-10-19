@@ -9,6 +9,7 @@
 
 #include "ADIncompressibleEnergySPScalarKernel.h"
 
+#include "ADFunctorInterface.h"
 #include "ScalarCoupleable.h"
 #include "SinglePhaseFluidProperties.h"
 
@@ -18,8 +19,8 @@ InputParameters
 ADIncompressibleEnergySPScalarKernel::validParams()
 {
   InputParameters params = ADScalarKernel::validParams();
-  params.addClassDescription(
-      "Assembles transport equation for the fluid temperature over a 1D flow path segment.");
+  params += ADFunctorInterface::validParams();
+  params.addClassDescription("Implements a generic energy solve over a 1D flow path segment.");
   params.addCoupledVar("mass_flow_rate",
                        {},
                        "Mass flow rate in component. Takes a "
@@ -38,23 +39,13 @@ ADIncompressibleEnergySPScalarKernel::validParams()
                        "scalar variable name");
   params.addParam<bool>(
       "is_implicit",
-      true,
+      false,
       "Whether an explicit (previous value calculation) or implicit (current value) is used");
   params.addRequiredParam<MooseFunctorName>("reference_pressure", "system reference pressure [Pa]");
   params.addRequiredParam<UserObjectName>("fp", "The name of the user object for fluid properties");
-  params.addParam<UserObjectName>("reference_fp",
-                                  "Liquid-phase fluid properties; see momentum kernel.");
   params.addRequiredParam<MooseFunctorName>("area", "Segment/Component flow area [m^2]");
   params.addRequiredParam<MooseFunctorName>("perimeter", "Segment/Component wetted perimeter [m]");
   params.addRequiredParam<MooseFunctorName>("length", "Segment/Component length [m]");
-  params.addRequiredParam<MooseFunctorName>("heat_transfer_coefficient",
-                                            "Heat transfer coefficient of the fluid [W/(m^2-K)]");
-  params.addParam<bool>(
-      "use_fluid_node_temp",
-      true,
-      "Whether to use fluid node temperature for wall heat transfer or a segment-averaged value. "
-      "Must match the setting of the coupled ADPipeInnerWallTemperatureScalarKernel so wall and "
-      "fluid exchange the same heat.");
 
   return params;
 }
@@ -62,10 +53,8 @@ ADIncompressibleEnergySPScalarKernel::validParams()
 ADIncompressibleEnergySPScalarKernel::ADIncompressibleEnergySPScalarKernel(
     const InputParameters & parameters)
   : Base(parameters),
+    ADFunctorInterface(this),
     _fp(this->template getUserObject<SinglePhaseFluidProperties>("fp")),
-    _fp_ref(isParamValid("reference_fp") ? &getUserObjectByName<SinglePhaseFluidProperties>(
-                                               getParam<UserObjectName>("reference_fp"))
-                                         : nullptr),
     _m(ScalarCoupleable::adCoupledScalarValue("mass_flow_rate")),
     _Tup(ScalarCoupleable::adCoupledScalarValue("inlet_temperature")),
     _Tdown(ScalarCoupleable::adCoupledScalarValue("outlet_temperature")),
@@ -74,8 +63,7 @@ ADIncompressibleEnergySPScalarKernel::ADIncompressibleEnergySPScalarKernel(
     _Pref(this->template getFunctor<ADReal>("reference_pressure")),
     _area(this->template getFunctor<ADReal>("area")),
     _perimeter(this->template getFunctor<ADReal>("perimeter")),
-    _length(this->template getFunctor<ADReal>("length")),
-    _h(this->template getFunctor<ADReal>("heat_transfer_coefficient"))
+    _length(this->template getFunctor<ADReal>("length"))
 {
 }
 
@@ -83,29 +71,31 @@ ADReal
 ADIncompressibleEnergySPScalarKernel::computeQpResidual()
 {
   ADReal energy_residual = 0;
-  const Moose::PointArg arg = {Point(1, 2, 3)};
+  const Moose::ElemArg qp = Moose::ElemArg();
   const int i = 0;
   const auto state = _is_implicit ? Moose::currentState() : Moose::oldState();
   // start by getting fluid properties
-  const auto in = 1.0 / 2.0 * (1 - _m[i] / sqrt(_m[i] * _m[i] + 1.0e-08)) * _Tdown[i] +
-                  1.0 / 2.0 * (1 + _m[i] / sqrt(_m[i] * _m[i] + 1.0e-08)) * _Tup[i];
-  // Bulk temperature seen by the wall: segment average or node temperature
-  const bool node_bulk = getParam<bool>("use_fluid_node_temp");
-  const auto Tm = node_bulk ? ADReal(Base::_u[i]) : ADReal((Base::_u[i] + in) / 2);
-  const auto P = _Pref(arg, state);
-  const auto rho = _fp.rho_from_p_T(P, Tm);
-  const auto cp = _fp.cp_from_p_T(P, Tm);
-  const auto rho_ref = _fp_ref ? _fp_ref->rho_from_p_T(P, Tm) : rho;
+  const auto in = 1.0 / 2.0 * (1 - abs(_m[i]) / _m[i]) * _Tdown[i] +
+                  1.0 / 2.0 * (1 + abs(_m[i]) / _m[i]) * _Tup[i];
+  const auto mu = _fp.mu_from_p_T(_Pref(qp, state), (Base::_u[i] + in) / 2);
+  const auto rho = _fp.rho_from_p_T(_Pref(qp, state), (Base::_u[i] + in) / 2);
+  const auto cp = _fp.cp_from_p_T(_Pref(qp, state), (Base::_u[i] + in) / 2);
+  const auto k = _fp.k_from_p_T(_Pref(qp, state), (Base::_u[i] + in) / 2);
 
+  // Compute HTC quantities
+  const auto Dh = 4.0 * _area(qp, state) / _perimeter(qp, state);
+  const auto G = abs(_m[i]) / _area(qp, state);
+  const auto Re = G * Dh / mu;
+  const auto Pr = mu * cp / k;
   // Heat transfer to fluid (Dittus-Boelter)
-  const auto q = _h(arg, state) * _perimeter(arg, state) * (_Tw[i] - Tm);
+  const auto h = 0.023 * pow(Re, 0.8) * pow(Pr, 0.4) * k / Dh;
+  const auto q = h * _perimeter(qp, state) / 2.0 * (2.0 * _Tw[i] - Base::_u[i] - in);
   // Advection component
-  energy_residual += (_m[i] / 2.0 * (1 - _m[i] / sqrt(_m[i] * _m[i] + 1.0e-08)) * _Tdown[i] -
-                      _m[i] / 2.0 * (1 + _m[i] / sqrt(_m[i] * _m[i] + 1.0e-08)) * _Tup[i] +
-                      _m[i] * _m[i] / sqrt(_m[i] * _m[i] + 1.0e-08) * Base::_u[i]) /
-                     _length(arg, state) / _area(arg, state) / rho_ref;
+  energy_residual += (_m[i] / 2.0 * (1 - abs(_m[i]) / _m[i]) * _Tdown[i] -
+                      _m[i] / 2.0 * (1 + abs(_m[i]) / _m[i]) * _Tup[i] + abs(_m[i]) * Base::_u[i]) /
+                     _length(qp, state) / _area(qp, state) / rho;
   // Wall heat transfer
-  energy_residual -= q / _area(arg, state) / rho / cp;
+  energy_residual -= q / _area(qp, state) / rho / cp;
 
   return energy_residual;
 }

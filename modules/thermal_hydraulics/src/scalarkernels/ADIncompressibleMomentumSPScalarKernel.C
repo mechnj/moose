@@ -8,7 +8,9 @@
 //* https://www.gnu.org/licenses/lgpl-2.1.html
 
 #include "ADIncompressibleMomentumSPScalarKernel.h"
+#include "ADIncompressibleMomentumSPScalarKernel.h"
 
+#include "ADFunctorInterface.h"
 #include "ScalarCoupleable.h"
 #include "SinglePhaseFluidProperties.h"
 
@@ -16,8 +18,10 @@ registerMooseObject("ThermalHydraulicsApp", ADIncompressibleMomentumSPScalarKern
 
 InputParameters
 ADIncompressibleMomentumSPScalarKernel::validParams()
+ADIncompressibleMomentumSPScalarKernel::validParams()
 {
   InputParameters params = ADIncompressibleMomentumSPBase::validParams();
+  params += ADFunctorInterface::validParams();
   params.addClassDescription(
       "Implements a generic momentum solve over a 1D flow path, acting on the mass flow rate.");
   params.addCoupledVar("reference_pressure_drop",
@@ -28,7 +32,9 @@ ADIncompressibleMomentumSPScalarKernel::validParams()
 }
 
 ADIncompressibleMomentumSPScalarKernel::ADIncompressibleMomentumSPScalarKernel(
+ADIncompressibleMomentumSPScalarKernel::ADIncompressibleMomentumSPScalarKernel(
     const InputParameters & parameters)
+  : Base(parameters), _dPc(ScalarCoupleable::adCoupledScalarValue("reference_pressure_drop"))
   : Base(parameters), _dPc(ScalarCoupleable::adCoupledScalarValue("reference_pressure_drop"))
 {
 }

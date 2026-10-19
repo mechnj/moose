@@ -9,6 +9,7 @@
 
 #include "ADIncompressibleMomentumSPBase.h"
 
+#include "ADFunctorInterface.h"
 #include "ScalarCoupleable.h"
 #include "SinglePhaseFluidProperties.h"
 #include "PhysicalConstants.h"
@@ -17,23 +18,18 @@ InputParameters
 ADIncompressibleMomentumSPBase::validParams()
 {
   InputParameters params = ADScalarKernel::validParams();
-  params.addClassDescription(
-      "Base class for assembling the path-integrated incompressible momentum equation.");
+  params += ADFunctorInterface::validParams();
+  params.addClassDescription("Base class for path-integrated incompressible momentum kernels.");
   params.addCoupledVar("temperatures",
                        {},
                        "Fluid temperature in each segment of this component. Takes a "
                        "list of scalar variable names");
   params.addParam<bool>(
       "is_implicit",
-      true,
+      false,
       "Whether an explicit (previous value calculation) or implicit (current value) is used");
   params.addRequiredParam<MooseFunctorName>("reference_pressure", "system reference pressure [Pa]");
-  params.addRequiredParam<std::vector<UserObjectName>>(
-      "fp",
-      "Fluid properties user object(s). Supply either one (applied to all segments) "
-      "or one per segment.");
-  params.addParam<UserObjectName>("reference_fp",
-                                  "Fluid properties of the liquid phase for draining problems.");
+  params.addRequiredParam<UserObjectName>("fp", "The name of the user object for fluid properties");
   params.addParam<std::vector<MooseFunctorName>>(
       "areas",
       std::vector<MooseFunctorName>({}),
@@ -47,9 +43,10 @@ ADIncompressibleMomentumSPBase::validParams()
       std::vector<MooseFunctorName>({}),
       "Component flow lengths per segment. Takes a vector of functors.");
   params.addParam<std::vector<MooseFunctorName>>(
-      "height_changes",
+      "alphas",
       std::vector<MooseFunctorName>({}),
-      "Height change from inlet to outlet of each segment. Takes a vector of functors.");
+      "Component flow angles per segment with respect to horizontal (-pi/2 downward to pi/2 "
+      "upward). Takes a vector of functors.");
   params.addParam<std::vector<MooseFunctorName>>(
       "forms_losses",
       std::vector<MooseFunctorName>({}),
@@ -63,27 +60,24 @@ ADIncompressibleMomentumSPBase::validParams()
       std::vector<MooseFunctorName>({}),
       "Component wall roughnesses per segment [m]. Takes a vector of functors.");
   params.addParam<MooseFunctorName>(
-      "g", PhysicalConstants::acceleration_of_gravity, "Gravitational acceleration [m/s^2]");
+      "g", PhysicalConstants::acceleration_of_gravity, "Gravitational acceleration [m/s]");
 
   return params;
 }
 
 ADIncompressibleMomentumSPBase::ADIncompressibleMomentumSPBase(const InputParameters & parameters)
   : Base(parameters),
+    ADFunctorInterface(this),
     _n_temps(ScalarCoupleable::coupledScalarComponents("temperatures")),
     _T(_n_temps),
     _is_implicit(this->template getParam<bool>("is_implicit")),
     _Pref(this->template getFunctor<ADReal>("reference_pressure")),
-    _n_fp(this->template getParam<std::vector<UserObjectName>>("fp").size()),
+    _fp(this->template getUserObject<SinglePhaseFluidProperties>("fp")),
     _n_segments(this->template getParam<std::vector<MooseFunctorName>>("areas").size()),
-    _fp(_n_segments), // size it here, or after _n_segments if declared later in the header
-    _fp_ref(isParamValid("reference_fp") ? &getUserObjectByName<SinglePhaseFluidProperties>(
-                                               getParam<UserObjectName>("reference_fp"))
-                                         : nullptr),
     _areas(this->template getParam<std::vector<MooseFunctorName>>("areas").size()),
     _perimeters(this->template getParam<std::vector<MooseFunctorName>>("perimeters").size()),
     _lengths(this->template getParam<std::vector<MooseFunctorName>>("lengths").size()),
-    _dZs(this->template getParam<std::vector<MooseFunctorName>>("height_changes").size()),
+    _alphas(this->template getParam<std::vector<MooseFunctorName>>("alphas").size()),
     _forms_losses(this->template getParam<std::vector<MooseFunctorName>>("forms_losses").size()),
     _dPps(this->template getParam<std::vector<MooseFunctorName>>("pump_pressures").size()),
     _roughnesses(this->template getParam<std::vector<MooseFunctorName>>("roughnesses").size()),
@@ -92,13 +86,13 @@ ADIncompressibleMomentumSPBase::ADIncompressibleMomentumSPBase(const InputParame
   const auto & area_names = MooseBase::getParam<std::vector<MooseFunctorName>>("areas");
   const auto & perimeter_names = MooseBase::getParam<std::vector<MooseFunctorName>>("perimeters");
   const auto & length_names = MooseBase::getParam<std::vector<MooseFunctorName>>("lengths");
-  const auto & dZ_names = MooseBase::getParam<std::vector<MooseFunctorName>>("height_changes");
+  const auto & alpha_names = MooseBase::getParam<std::vector<MooseFunctorName>>("alphas");
   const auto & forms_loss_names =
       MooseBase::getParam<std::vector<MooseFunctorName>>("forms_losses");
   const auto & dPp_names = MooseBase::getParam<std::vector<MooseFunctorName>>("pump_pressures");
   const auto & roughness_names = MooseBase::getParam<std::vector<MooseFunctorName>>("roughnesses");
   if (_n_segments != area_names.size() || _n_segments != perimeter_names.size() ||
-      _n_segments != length_names.size() || _n_segments != dZ_names.size() ||
+      _n_segments != length_names.size() || _n_segments != alpha_names.size() ||
       _n_segments != forms_loss_names.size() || _n_segments != dPp_names.size() ||
       _n_segments != roughness_names.size() || _n_segments != _n_temps)
   {
@@ -111,20 +105,10 @@ ADIncompressibleMomentumSPBase::ADIncompressibleMomentumSPBase(const InputParame
     _areas[j] = &(this->template getFunctor<ADReal>(area_names[j]));
     _perimeters[j] = &(this->template getFunctor<ADReal>(perimeter_names[j]));
     _lengths[j] = &(this->template getFunctor<ADReal>(length_names[j]));
-    _dZs[j] = &(this->template getFunctor<ADReal>(dZ_names[j]));
+    _alphas[j] = &(this->template getFunctor<ADReal>(alpha_names[j]));
     _forms_losses[j] = &(this->template getFunctor<ADReal>(forms_loss_names[j]));
     _dPps[j] = &(this->template getFunctor<ADReal>(dPp_names[j]));
     _roughnesses[j] = &(this->template getFunctor<ADReal>(roughness_names[j]));
-  }
-  const auto & fp_names = MooseBase::getParam<std::vector<UserObjectName>>("fp");
-  if (_n_fp != 1 && _n_fp != _n_segments)
-    paramError(
-        "fp", "Provide either one fluid properties object or one per segment (", _n_segments, ").");
-
-  for (const auto j : make_range(_n_segments))
-  {
-    const auto & name = (_n_fp == 1) ? fp_names[0] : fp_names[j];
-    _fp[j] = &getUserObjectByName<SinglePhaseFluidProperties>(name);
   }
 }
 
@@ -132,47 +116,42 @@ ADReal
 ADIncompressibleMomentumSPBase::computeQpResidual()
 {
   ADReal momentum_residual = 0;
-  const Moose::PointArg arg = {Point(1, 2, 3)};
+  const Moose::ElemArg qp = Moose::ElemArg();
   const int i = 0;
   const auto state = _is_implicit ? Moose::currentState() : Moose::oldState();
-  const auto P = _Pref(arg, state);
-
-  // Inertia scale: Sum_j (rho_j / rho_ref,j) L_j / A_j. Reduces to Sum_j L_j / A_j when
-  // every segment holds the reference liquid. Gas-filled segments carry ~no inertia.
+  // start by getting global fluid properties
+  const auto Tave = ((*(_T[0]))[i] + (*(_T[_n_temps - 1]))[i]) / 2;
+  const auto mu = _fp.mu_from_p_T(_Pref(qp, state), Tave);
+  const auto rhog = _fp.rho_from_p_T(_Pref(qp, state), Tave);
+  // Global rescale factor so the mass flow rate's transient term has a unit coefficient,
+  // matching the coefficient of ODETimeDerivative kernel: the path's lumped L_over_A_sum is
+  // Sum_j(length_j / area_j), so the whole equation is divided through by that single sum.
   ADReal L_over_A_sum = 0;
   for (const auto j : make_range(_n_segments))
-  {
-    const auto Tj = (*(_T[j]))[i];
-    const auto rho_j = _fp[j]->rho_from_p_T(P, Tj);
-    const auto rho_ref = _fp_ref ? _fp_ref->rho_from_p_T(P, Tj) : rho_j;
-    L_over_A_sum +=
-        max(rho_j / rho_ref, 1e-6) * (*(_lengths[j]))(arg, state) / (*(_areas[j]))(arg, state);
-  }
+    L_over_A_sum += (*(_lengths[j]))(qp, state) / (*(_areas[j]))(qp, state);
   const auto inv_L_over_A_sum = 1.0 / L_over_A_sum;
-
+  // loop over segments
   for (const auto j : make_range(_n_segments))
   {
-    const auto Tj = (*(_T[j]))[i];
-    const auto A = (*(_areas[j]))(arg, state);
-    const auto Dh = 4.0 * A / (*(_perimeters[j]))(arg, state);
-    // Segment properties (blended liquid/gas) and liquid reference density
-    const auto mu = _fp[j]->mu_from_p_T(P, Tj);
-    const auto rho_j = _fp[j]->rho_from_p_T(P, Tj);
-    const auto rho_ref = _fp_ref ? _fp_ref->rho_from_p_T(P, Tj) : rho_j;
-    // Velocity is continuous along the path (volumetric continuity); the mass flux
-    // actually present in this segment is rho_j * v.
-    const auto v = massFlowRate() / (rho_ref * A);
-    const auto Gj = rho_j * v;
-    const auto fd = computeFrictionFactor(mu, Gj, Dh, j);
-    // Friction and form losses: f L/Dh * rho_j v|v| / 2  (-> 0 as rho_j -> 0)
-    momentum_residual += fd * (*(_lengths[j]))(arg, state) / Dh * Gj * abs(Gj) / 2.0 / rho_j;
-    momentum_residual += (*(_forms_losses[j]))(arg, state) * Gj * abs(Gj) / 2.0 / rho_j;
-    // Gravity: hydrostatic head of whatever is in the segment
-    momentum_residual += rho_j * _gravity(arg, state) * (*(_dZs[j]))(arg, state);
-    // Pump
-    momentum_residual -= (*(_dPps[j]))(arg, state);
+    // Decide flow regime for friction factor
+    const auto Dh = 4.0 * (*(_areas[j]))(qp, state) / (*(_perimeters[j]))(qp, state);
+    const auto G = massFlowRate() / (*(_areas[j]))(qp, state);
+    const auto fd = computeFrictionFactor(mu, G, Dh, j);
+    // Friction
+    momentum_residual += fd * (*(_lengths[j]))(qp, state) / Dh * G * abs(G) / 2.0 / rhog;
+    // Form losses
+    momentum_residual += (*(_forms_losses[j]))(qp, state) * G * abs(G) / 2.0 / rhog;
+    // Gravity
+    // get local density for natural circulation aspect
+    auto rhol = _fp.rho_from_p_T(_Pref(qp, state), (*(_T[j]))[i]);
+    momentum_residual +=
+        rhol * _gravity(qp, state) * (*(_lengths[j]))(qp, state) * sin((*(_alphas[j]))(qp, state));
+    // Pump pressure
+    momentum_residual -= (*(_dPps[j]))(qp, state);
   }
+  // Pressure drop (single path-wide unknown, applied once)
   momentum_residual += pressureDrop();
+
   return momentum_residual * inv_L_over_A_sum;
 }
 
@@ -189,20 +168,16 @@ ADIncompressibleMomentumSPBase::computeFrictionFactor(const ADReal & mu,
                                                       const ADReal & Dh,
                                                       const unsigned int j)
 {
-  const Moose::PointArg arg = {Point(1, 2, 3)};
+  const Moose::ElemArg qp = Moose::ElemArg();
   const auto state = _is_implicit ? Moose::currentState() : Moose::oldState();
-  const auto Re = max(abs(G) * Dh / mu, 1.0e-03);
+  const auto Re = abs(G) * Dh / mu;
+  const auto f_lam = 64.0 / Re;
+  const auto f_turb =
+      0.25 / pow((log10((*(_roughnesses[j]))(qp, state) / (Dh * 3.7) + 5.74 / pow(Re, 0.9))), 2);
   if (Re < 2300.0) // laminar
-    return 64.0 / Re;
+    return f_lam;
   else if (Re > 4000.0) // turbulent using Swamee-Jain approx. of Colebrook-White eq.
-    return 0.25 /
-           pow((log10((*(_roughnesses[j]))(arg, state) / (Dh * 3.7) + 5.74 / pow(Re, 0.9))), 2);
+    return f_turb;
   else // transition, conservative interpolation between the two
-  {
-    const auto f_lam_2300 = 64.0 / 2300.0;
-    const auto f_turb_4000 =
-        0.25 /
-        pow(log10((*(_roughnesses[j]))(arg, state) / (Dh * 3.7) + 5.74 / pow(4000.0, 0.9)), 2);
-    return f_lam_2300 + (f_turb_4000 - f_lam_2300) * (Re - 2300.0) / 1700.0;
-  }
+    return std::max((f_turb - f_lam) / 1700 * Re + f_lam, std::max(f_lam, f_turb));
 }

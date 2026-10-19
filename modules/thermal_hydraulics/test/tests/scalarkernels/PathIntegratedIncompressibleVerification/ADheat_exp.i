@@ -61,6 +61,7 @@ area = '${fparse 3.14159* ${R}^2}'
 [ScalarKernels]
   [pipe1_mom]
     type = ADIncompressibleMomentumSPScalarKernel
+    type = ADIncompressibleMomentumSPScalarKernel
     variable = 'm1'
     reference_pressure_drop = 'dPc'
     temperatures = 'T1'
@@ -78,11 +79,11 @@ area = '${fparse 3.14159* ${R}^2}'
   []
   [pipe1_DT]
     type = ADScalarTimeDerivative
+    type = ADScalarTimeDerivative
     variable = 'm1'
   []
   [temp1]
     type = ADIncompressibleEnergySPScalarKernel
-    use_fluid_node_temp = false
     mass_flow_rate = 'm1'
     inlet_temperature = 'T0'
     outlet_temperature = 'T2'
@@ -97,6 +98,7 @@ area = '${fparse 3.14159* ${R}^2}'
     heat_transfer_coefficient = h1
   []
   [temp1_DT]
+    type = ADScalarTimeDerivative
     type = ADScalarTimeDerivative
     variable = 'T1'
   []
