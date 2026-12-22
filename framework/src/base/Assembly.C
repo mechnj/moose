@@ -2379,7 +2379,8 @@ Assembly::reinitNeighborSurfaceElemRef(const Elem * neighbor, const std::vector<
 void
 Assembly::reinitDual(const Elem * elem,
                      const std::vector<Point> & pts,
-                     const std::vector<Real> & JxW)
+                     const std::vector<Real> & JxW,
+                     const bool lm_inactive)
 {
   const unsigned int elem_dim = elem->dim();
   mooseAssert(elem_dim == _mesh_dimension - 1,
@@ -2391,8 +2392,30 @@ Assembly::reinitDual(const Elem * elem,
     if (dual_shape_data == _fe_shape_data_dual_lower.end() || !dual_shape_data->second)
       continue;
 
-    // We use customized quadrature rule for integration along the mortar segment elements
     fe_lower->set_calculate_default_dual_coeff(false);
+
+    // The dual coefficients solve a mass matrix assembled from the covered quadrature points, which
+    // is singular when there are fewer points than shape functions
+    if (pts.size() < FEInterface::n_shape_functions(fe_type, elem))
+    {
+      // All Lagrange multiplier dofs of this face are constrained to zero, so the covered-region
+      // biorthogonality is not needed; use the well-defined dual basis of the full face
+      if (lm_inactive)
+      {
+        fe_lower->reinit_default_dual_shape_coeffs(elem);
+        continue;
+      }
+
+      mooseError("The dual basis on secondary element ",
+                 elem->id(),
+                 " cannot be computed: ",
+                 pts.size(),
+                 " mortar quadrature points cover it, fewer than its ",
+                 FEInterface::n_shape_functions(fe_type, elem),
+                 " shape functions. Increase 'segment_quadrature'.");
+    }
+
+    // We use customized quadrature rule for integration along the mortar segment elements
     fe_lower->reinit_dual_shape_coeffs(elem, pts, JxW);
   }
 }
@@ -3519,6 +3542,10 @@ Assembly::cacheResidual(GlobalDataKey, const std::vector<VectorTag> & tags)
 void
 Assembly::cacheResidual(dof_id_type dof, Real value, TagID tag_id)
 {
+  // Skip tags without a vector. No flush reaches their cache, so it would grow without bound.
+  if (!_sys.hasVector(tag_id))
+    return;
+
   const VectorTag & tag = _subproblem.getVectorTag(tag_id);
 
   _cached_residual_values[tag._type_id].push_back(value);
@@ -3531,24 +3558,6 @@ Assembly::cacheResidual(dof_id_type dof, Real value, const std::set<TagID> & tag
 {
   for (auto & tag : tags)
     cacheResidual(dof, value, tag);
-}
-
-void
-Assembly::cacheResidualNodes(const DenseVector<Number> & res,
-                             const std::vector<dof_id_type> & dof_index,
-                             LocalDataKey,
-                             TagID tag)
-{
-  // Add the residual value and dof_index to cached_residual_values and cached_residual_rows
-  // respectively.
-  // This is used by NodalConstraint.C to cache the residual calculated for primary and secondary
-  // node.
-  const VectorTag & vector_tag = _subproblem.getVectorTag(tag);
-  for (MooseIndex(dof_index) i = 0; i < dof_index.size(); ++i)
-  {
-    _cached_residual_values[vector_tag._type_id].push_back(res(i));
-    _cached_residual_rows[vector_tag._type_id].push_back(dof_index[i]);
-  }
 }
 
 void
@@ -3592,6 +3601,15 @@ Assembly::addCachedResiduals(GlobalDataKey, const std::vector<VectorTag> & tags)
     }
     addCachedResidualDirectly(_sys.getVector(vector_tag._id), GlobalDataKey{}, vector_tag);
   }
+
+#ifndef NDEBUG
+  // Objects may cache residuals only for tags with a vector, and the flush must cover each such
+  // tag. A residual left in another tag's cache is never added, and that cache grows without bound.
+  for (const auto & vector_tag : _residual_vector_tags)
+    mooseAssert(_cached_residual_values[vector_tag._type_id].empty(),
+                "Residuals cached for vector tag '" << vector_tag._name
+                                                    << "' were not added to a vector");
+#endif
 }
 
 void

@@ -190,15 +190,15 @@ ComplexEquationSystem::ApplyComplexEssentialConstraint(const std::string & var_n
     for (auto & constraint : _cmplx_essential_constraint_map.GetRef(var_name))
       constraint->ApplyConstraint(trial_gf, global_ess_tdofs);
 
-  // We do not allow users to constrain the same DoFs more than once.
+  // Warn if users constrain the same DoFs more than once.
   // mfem::Array::Unique only drops *consecutive* duplicates, so the list must be sorted first.
   const int num_ess_tdofs = global_ess_tdofs.Size();
   global_ess_tdofs.Sort();
   global_ess_tdofs.Unique();
   if (global_ess_tdofs.Size() != num_ess_tdofs)
-    mooseError("Duplicate essential true degrees of freedom for variable '",
-               var_name,
-               "'. Check for overlapping essential constraints or boundary conditions.");
+    mooseWarning("Duplicate essential true degrees of freedom for variable '",
+                 var_name,
+                 "'. Check for overlapping essential constraints or boundary conditions.");
 }
 
 void
@@ -374,6 +374,12 @@ ComplexEquationSystem::FormSystemMatrix(mfem::OperatorHandle & op,
   DeleteHBlocks();
   _h_blocks.SetSize(_test_var_names.size(), _trial_var_names.size());
   _h_blocks = nullptr;
+  std::unique_ptr<mfem::BlockOperator> cmplx_op;
+  if (_assemble_complex_blocks)
+  {
+    cmplx_op = std::make_unique<mfem::BlockOperator>(_block_true_offsets);
+    cmplx_op->owns_blocks = 1;
+  }
   // Zero out RHS and sync memory
   trueRHS = 0.0;
   trueRHS.SyncToBlocks();
@@ -418,7 +424,14 @@ ComplexEquationSystem::FormSystemMatrix(mfem::OperatorHandle & op,
         continue;
 
       trueRHS.GetBlock(i) += aux_rhs;
-      _h_blocks(i, j) = aux_a->As<mfem::ComplexHypreParMatrix>()->GetSystemMatrix();
+      if (cmplx_op)
+      {
+        // Transfer ownership of the block to cmplx_op
+        aux_a->SetOperatorOwner(false);
+        cmplx_op->SetBlock(i, j, aux_a->As<mfem::ComplexHypreParMatrix>());
+      }
+      else
+        _h_blocks(i, j) = aux_a->As<mfem::ComplexHypreParMatrix>()->GetSystemMatrix();
     }
   }
 
@@ -426,8 +439,11 @@ ComplexEquationSystem::FormSystemMatrix(mfem::OperatorHandle & op,
   trueX.SyncFromBlocks();
   trueRHS.SyncFromBlocks();
 
-  // Create monolithic matrix
-  op.Reset(mfem::HypreParMatrixFromBlocks(_h_blocks));
+  if (cmplx_op)
+    op.Reset(cmplx_op.release());
+  else
+    // Create monolithic matrix
+    op.Reset(mfem::HypreParMatrixFromBlocks(_h_blocks));
 }
 
 // Equation system Mult

@@ -250,6 +250,34 @@ getSubdomainIDs(const MeshBase & mesh, const std::set<SubdomainName> & subdomain
   return {blk_ids.begin(), blk_ids.end()};
 }
 
+std::string
+repeatedSubdomainMessage(const std::pair<SubdomainName, SubdomainName> & repeated)
+{
+  if (repeated.first == repeated.second)
+    return "The block '" + repeated.first + "' is listed more than once.";
+  return "The blocks '" + repeated.first + "' and '" + repeated.second + "' are the same block.";
+}
+
+std::optional<std::pair<SubdomainName, SubdomainName>>
+findRepeatedSubdomain(const MeshBase & mesh, const std::vector<SubdomainName> & subdomain_names)
+{
+  // "ANY_BLOCK_ID" stands for every subdomain once and cannot be combined with other entries
+  if (subdomain_names.size() == 1 && subdomain_names[0] == "ANY_BLOCK_ID")
+    return {};
+
+  std::map<SubdomainID, SubdomainName> listed;
+  for (const auto & name : subdomain_names)
+  {
+    const auto id = getSubdomainID(name, mesh);
+    if (id == Moose::INVALID_BLOCK_ID)
+      continue;
+    const auto [it, inserted] = listed.emplace(id, name);
+    if (!inserted)
+      return std::make_pair(it->second, name);
+  }
+  return {};
+}
+
 std::set<std::pair<SubdomainName, SubdomainID>>
 getAllSubdomainNamesAndIDs(const MeshBase & mesh)
 {
@@ -1272,6 +1300,10 @@ convertBlockToMesh(MeshBase & source_mesh,
       mooseException("The target_block '", target_blocks[i], "' was not found within the mesh.");
     }
 
+  // A block listed twice, e.g. once by name and once by id, would be copied twice
+  if (const auto repeated = findRepeatedSubdomain(source_mesh, target_blocks))
+    mooseException(repeatedSubdomainMessage(*repeated));
+
   // know which nodes have already been inserted, by tracking the old mesh's node's ids'
   std::unordered_map<dof_id_type, dof_id_type> old_new_node_map;
 
@@ -1383,6 +1415,12 @@ copyIntoMesh(MeshGenerator & mg,
     for (const auto bid : source_ids)
       id_remapping[bid] = block_offset + bid;
   }
+
+  // A serial destination (every rank holds every element) that receives a distributed source is
+  // no longer serial. Otherwise a later repartitioning assumes all elements are available on all
+  // ranks and drops the ones that change owner.
+  if (destination.is_serial() && !source.is_serial())
+    destination.set_distributed();
 
   // Copy mesh data over from the other mesh
   destination.copy_nodes_and_elements(source,

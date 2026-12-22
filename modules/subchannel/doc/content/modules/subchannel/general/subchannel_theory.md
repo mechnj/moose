@@ -245,6 +245,10 @@ limit $0.5 + Pe/12$ is used. The cell Peclet number depends on the equation:
 - axial heat conduction, for $k/c_p$ and the flow area of each face: $Pe = 0$, so $\alpha = 0.5$ for `exponential`.
 
 The quantities used to evaluate these Peclet numbers are themselves interpolated with $Pe = 0.5$.
+The enthalpy Peclet number is evaluated for each subchannel cell, so the two subchannels of a gap
+generally have different weights. Diversion crossflow, turbulent mixing, and sweep flow interpolate
+the enthalpy of each subchannel with that subchannel's own weight, so the enthalpy leaving one
+subchannel through a gap is the enthalpy its neighbor receives.
 The interpolation scheme does not change the axial mass and enthalpy fluxes. Radial heat conduction
 through gap $ij$ is also a cell-center term,
 
@@ -260,7 +264,8 @@ subchannel, so the heat leaving one subchannel enters the other. The cell-center
 it is explicit in the axial direction and stable only while the conduction over a cell is small
 compared with the axial advection; `central_difference` and `exponential` keep part of it implicit.
 Axial heat conduction is written in enthalpy, with $k/c_p$ and the flow area interpolated
-to the faces of the cell.
+to the faces of the cell. The explicit and implicit solvers use the same weight $\alpha$ for these
+terms.
 
 - Conservation of mass:
 
@@ -546,6 +551,10 @@ space discretization is converged.
 
 In all three algorithms the enthalpy is solved separately, after the flow solve of a block.
 
+Each PETSc solver of SCM reads its PETSc options under its own prefix; the solvers of each
+algorithm, their defaults, and their prefixes are listed in
+[PETSc options of the SCM solvers](petsc_options.md).
+
 !media media_scripts/scm_solver_flowchart.py
     style=width:60%;margin-bottom:2%;margin:auto;
     id=scm-solver-flowchart
@@ -645,6 +654,8 @@ methods, only the enthalpy relaxation [!param](/Problem/TriSubChannel1PhaseProbl
 and the equation and solution relaxations described under [#monolithic] are specific to the
 monolithic algorithm.
 
+The explicit solver discretizes the equations as the implicit solver does and honors [!param](/Problem/TriSubChannel1PhaseProblem/interpolation_scheme). Each cell-center term takes the inlet part, weighted by $\alpha$, from the node below and the outlet part, weighted by $1 - \alpha$, from the outlet node of the current iterate; in the enthalpy equation the outlet coefficients of the subchannel being updated are kept on the left-hand side. With `upwind` the cell-center values are the inlet values and the solver is the traditional marching scheme. Weights that put more of the cell-center values on the outlet node strengthen the coupling to the current iterate, and the explicit crossflow solve may then need more iterations or fail to converge.
+
 #### Implicit-Segregated
 
 !! Intentional comment to provide extra spacing
@@ -690,7 +701,9 @@ FGMRES and the preconditioner set by
 [!param](/Problem/TriSubChannel1PhaseProblem/monolithic_preconditioner):
 
 - `fieldsplit_ilu`, the default, and `fieldsplit_lu` use a multiplicative field split with one
-  split per field, each factored with ILU(0) or exactly;
+  split per field, whose diagonal block is factored with ILU(0) or exactly. The split omits the
+  blocks above the diagonal, so it is a block Gauss-Seidel preconditioner rather than an exact
+  inverse;
 - `lu` factors the monolithic matrix exactly with MUMPS, so each monolithic solve converges in one FGMRES
   iteration.
 

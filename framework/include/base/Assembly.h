@@ -683,8 +683,12 @@ public:
 
   /**
    * Reintialize dual basis coefficients based on a customized quadrature rule
+   * @param lm_inactive Whether all Lagrange multiplier dofs of \p elem are set to zero
    */
-  void reinitDual(const Elem * elem, const std::vector<Point> & pts, const std::vector<Real> & JxW);
+  void reinitDual(const Elem * elem,
+                  const std::vector<Point> & pts,
+                  const std::vector<Real> & JxW,
+                  bool lm_inactive);
 
   /**
    * Reinitialize FE data for a lower dimenesional element with a given set of reference points
@@ -1177,15 +1181,6 @@ public:
                                             unsigned int jvar,
                                             LocalDataKey,
                                             TagID tag);
-
-  /**
-   * Lets an external class cache residual at a set of nodes. Only blessed framework classes may
-   * call this API by creating the requisiste \p LocalDataKey class
-   */
-  void cacheResidualNodes(const DenseVector<Number> & res,
-                          const std::vector<dof_id_type> & dof_index,
-                          LocalDataKey,
-                          TagID tag);
 
   /**
    * Caches the Jacobian entry 'value', to eventually be

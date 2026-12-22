@@ -24,7 +24,10 @@ SubdomainsFromPartitionerGenerator::validParams()
   params.addClassDescription(
       "Changes the subdomain ID of elements based on the output of the partitioner");
   params.addParam<std::vector<SubdomainName>>(
-      "included_subdomains", "Only change subdomain ID only for elements in those subdomains");
+      "included_subdomains",
+      {},
+      "Only change the subdomain ID of elements in those subdomains. All subdomains are changed "
+      "if none are given");
   params.addParam<subdomain_id_type>("offset",
                                      0,
                                      "Offset to apply to the subdomain IDs. Default type is a "
@@ -65,6 +68,9 @@ SubdomainsFromPartitionerGenerator::generate()
 
       restricted_ids.insert(MooseMeshUtils::getSubdomainID(name, *mesh));
     }
+
+    if (const auto repeated = MooseMeshUtils::findRepeatedSubdomain(*mesh, names))
+      paramError("included_subdomains", MooseMeshUtils::repeatedSubdomainMessage(*repeated));
   }
 
   // Extract the mesh
@@ -74,6 +80,10 @@ SubdomainsFromPartitionerGenerator::generate()
         *mesh, *block_mesh, getParam<std::vector<SubdomainName>>("included_subdomains"));
   else
     block_mesh = mesh->clone();
+
+  // Partitioners that use the element graph need the neighbors of the elements
+  if (!block_mesh->preparation().has_neighbor_ptrs)
+    block_mesh->find_neighbors();
 
   // Get the partitioner
   const auto & partitioner = mesh->partitioner();
